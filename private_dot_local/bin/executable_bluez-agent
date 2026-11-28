@@ -6,7 +6,8 @@ It claims a keyboard and display, so devices that have one too get a passkey or
 a code to compare: pinentry asks for PINs, passkeys and confirmations, and codes
 to type on the device show as notifications. Devices with neither, like most
 headphones, still pair without asking. Paired devices may use their services.
-Runs as your user: BlueZ's D-Bus policy lets any user register.
+Runs as your user: BlueZ's D-Bus policy lets any user register, and it registers
+again whenever BlueZ restarts.
 """
 import asyncio
 import contextlib
@@ -172,14 +173,35 @@ class Agent(ServiceInterface):
         pass
 
 
+async def register(bus):
+    """Registers as the default agent; BlueZ only lets devices bond while one is."""
+    manager = ("org.bluez", "/org/bluez", "org.bluez.AgentManager1")
+    try:
+        await call(bus, *manager, "RegisterAgent", "os", [PATH, "KeyboardDisplay"])
+        await call(bus, *manager, "RequestDefaultAgent", "o", [PATH])
+    # BlueZ not running yet: it registers once BlueZ starts.
+    except DBusError as e:
+        print(f"bluez-agent: couldn't register: {e.text}", flush=True)
+    else:
+        print("bluez-agent: registered as the default agent", flush=True)
+
+
 async def main():
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
     session = await MessageBus().connect()
     bus.export(PATH, Agent(bus, session))
-    manager = ("org.bluez", "/org/bluez", "org.bluez.AgentManager1")
-    await call(bus, *manager, "RegisterAgent", "os", [PATH, "KeyboardDisplay"])
-    await call(bus, *manager, "RequestDefaultAgent", "o", [PATH])
-    print("bluez-agent: registered as the default agent", flush=True)
+
+    # BlueZ forgets its agents when it restarts, so register again each time it comes back.
+    def on_owner_changed(msg):
+        if msg.member == "NameOwnerChanged" and msg.body[0] == "org.bluez" and msg.body[2]:
+            asyncio.ensure_future(register(bus))
+
+    bus.add_message_handler(on_owner_changed)
+    await call(
+        bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s",
+        ["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'"],
+    )
+    await register(bus)
     # BlueZ drops the agent when this connection closes.
     await bus.wait_for_disconnect()
 

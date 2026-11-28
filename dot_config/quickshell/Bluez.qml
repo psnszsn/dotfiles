@@ -29,7 +29,9 @@ Singleton {
     if (device.state === BluetoothDeviceState.Connected) return device.disconnect();
     // Already connecting or disconnecting.
     if (device.state !== BluetoothDeviceState.Disconnected) return;
-    if (device.paired || device.trusted) return connect(device);
+    // Not trusted alone: a device left trusted without a key can't connect until it
+    // pairs again.
+    if (device.paired) return connect(device);
     // pair() marks the device as pairing before it returns, so pairingDone can't
     // count it finished early.
     device.pair();
@@ -42,7 +44,8 @@ Singleton {
   // once it shows up (see sink).
   function connect(device) {
     device.trusted = true;
-    device.connect();
+    // Pairing often connects the device already.
+    if (device.state !== BluetoothDeviceState.Connected) device.connect();
     sinkFor = device.address;
     sinkTimeout.restart();
   }
@@ -68,7 +71,10 @@ Singleton {
   // on to connect.
   property var pairing: []
   readonly property var pairingDone: pairing.filter(a => !device(a)?.pairing)
-  onPairingDoneChanged: {
+  // Changing pairing from inside its own change notification is a binding loop, so
+  // it waits for the notification to finish.
+  onPairingDoneChanged: if (pairingDone.length > 0) Qt.callLater(finishPairing)
+  function finishPairing() {
     const done = pairingDone;
     if (done.length === 0) return;
     pairing = pairing.filter(a => !done.includes(a));

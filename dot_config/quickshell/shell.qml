@@ -10,7 +10,6 @@ import Quickshell.Bluetooth
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
-import Quickshell.WindowManager
 import Quickshell.Services.Pipewire
 import Quickshell.Services.SystemTray
 import Quickshell.Services.UPower
@@ -198,18 +197,26 @@ ShellRoot {
     onTriggered: Quickshell.execDetached(["brightnessctl", "-q", "-d", root.backlightDir.split("/").pop(), "set", `${root.pendingBacklight}%`])
   }
 
-  // Numbered workspaces in numeric order, then named ones by name, then by
-  // ext-workspace coordinates.
-  function compareWindowsets(a, b) {
-    const na = parseInt(a.name), nb = parseInt(b.name);
-    if (isNaN(na) !== isNaN(nb)) return isNaN(na) ? 1 : -1;
-    if (!isNaN(na) && na !== nb) return na - nb;
-    if (a.name !== b.name) return a.name < b.name ? -1 : 1;
-    const ca = a.coordinates ?? [], cb = b.coordinates ?? [];
-    for (let i = 0; i < Math.min(ca.length, cb.length); i++) {
-      if (ca[i] !== cb[i]) return ca[i] - cb[i];
+  // Numbered workspaces in numeric order, then named ones by name.
+  function compareWorkspaces(a, b) {
+    if ((a.id > 0) !== (b.id > 0)) return a.id > 0 ? -1 : 1;
+    if (a.id > 0) return a.id - b.id;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  }
+
+  // Quickshell credits every workspace switch to the focused monitor, since the
+  // event doesn't say which monitor switched, and misses the workspace a monitor
+  // falls back to when its own moves away. Ask Hyprland whenever that can happen.
+  function refreshWorkspaces() {
+    Hyprland.refreshMonitors();
+    Hyprland.refreshWorkspaces();
+  }
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (["workspacev2", "moveworkspacev2", "changeworkspaceid", "monitoraddedv2", "monitorremovedv2"].includes(event.name))
+        Qt.callLater(root.refreshWorkspaces);
     }
-    return ca.length - cb.length;
   }
 
   SystemClock { id: clock; precision: SystemClock.Minutes }
@@ -472,28 +479,25 @@ ShellRoot {
         id: content
         anchors { fill: parent; bottomMargin: 3 }
 
-        // Workspaces come from ext-workspace-v1, so the same code serves Hyprland and niri,
-        // and activation doesn't go through Hyprland's dispatch IPC.
+        // Workspaces come from Hyprland's IPC rather than ext-workspace-v1: Hyprland
+        // doesn't keep the latter current (urgency never reaches it, and a monitor
+        // that is disabled and enabled again loses its workspaces there).
         RowLayout {
           id: leftRow
           anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
           spacing: 0
 
           Repeater {
-            model: (WindowManager.screenProjection(bar.modelData)?.windowsets ?? WindowManager.windowsets)
-              .filter(w => w.shouldDisplay)
-              .sort(root.compareWindowsets)
+            model: Hyprland.workspaces.values
+              .filter(w => !w.name.startsWith("special:") && w.monitor?.name === bar.modelData?.name)
+              .sort(root.compareWorkspaces)
 
             delegate: Rectangle {
               id: wsButton
-              required property Windowset modelData
-              // Hyprland only resends ext-workspace state when a workspace's active state changes,
-              // so a focus request never reaches modelData.urgent; its own IPC does report it.
-              readonly property bool urgent: modelData.urgent
-                || (Hyprland.workspaces.values.find(w => w.name === modelData.name)?.urgent ?? false)
+              required property HyprlandWorkspace modelData
               Layout.fillHeight: true
               implicitWidth: wsLabel.implicitWidth + 18
-              color: urgent ? "#eb4d4b"
+              color: modelData.urgent ? "#eb4d4b"
                 : modelData.active ? root.accent
                 : wsMouse.containsMouse ? Qt.rgba(0, 0, 0, 0.2)
                 : "transparent"
@@ -514,7 +518,7 @@ ShellRoot {
                 id: wsMouse
                 anchors.fill: parent
                 hoverEnabled: true
-                onClicked: if (wsButton.modelData.canActivate) wsButton.modelData.activate()
+                onClicked: Hyprland.dispatch(`hl.dsp.focus({ workspace = ${wsButton.modelData.id} })`)
               }
             }
           }

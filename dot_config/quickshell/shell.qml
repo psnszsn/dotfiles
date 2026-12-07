@@ -603,7 +603,8 @@ ShellRoot {
           // answers, otherwise the backlight.
           Chip {
             id: backlightChip
-            readonly property string conn: bar.modelData.name
+            // modelData goes null while a removed screen's bar is torn down.
+            readonly property string conn: bar.modelData?.name ?? ""
             readonly property bool isDdc: root.ddc[conn] !== undefined
             readonly property int level: isDdc ? root.ddc[conn].value : root.backlight
             function set(pct) {

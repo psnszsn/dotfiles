@@ -175,7 +175,10 @@ ShellRoot {
     onTriggered: root.refreshNet()
   }
 
-  Component.onCompleted: refreshNet()
+  Component.onCompleted: {
+    refreshNet();
+    refreshDdc();
+  }
 
   // brightnessctl is spawned at most every 30ms while dragging the slider.
   property int pendingBacklight: -1
@@ -195,6 +198,64 @@ ShellRoot {
     id: blSetTimer
     interval: 30
     onTriggered: Quickshell.execDetached(["brightnessctl", "-q", "-d", root.backlightDir.split("/").pop(), "set", `${root.pendingBacklight}%`])
+  }
+
+  // External monitors that answer DDC/CI, keyed by connector: { bus, value, max },
+  // value in percent. Re-read when screens change and when a popup opens, since
+  // the monitor's own buttons change it too.
+  property var ddc: ({})
+  function refreshDdc() {
+    if (!ddcDetect.running && !ddcSet.running) ddcDetect.running = true;
+  }
+  Process {
+    id: ddcDetect
+    command: [Quickshell.shellDir + "/ddc-info.sh"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        const out = {};
+        for (const line of text.split("\n")) {
+          const f = line.split(" ");
+          if (f.length < 4) continue;
+          const max = parseInt(f[3]) || 100;
+          out[f[0]] = { bus: f[1], value: Math.round(100 * parseInt(f[2]) / max), max: max };
+        }
+        root.ddc = out;
+      }
+    }
+  }
+  Connections {
+    target: Quickshell
+    // A newly connected monitor takes a moment before it answers DDC.
+    function onScreensChanged() { ddcDetectDelay.restart(); }
+  }
+  Timer { id: ddcDetectDelay; interval: 3000; onTriggered: root.refreshDdc() }
+
+  // A ddcutil write takes ~0.2s, so writes go out one at a time, each sending
+  // the latest value requested for its monitor; drags in between are dropped.
+  property var ddcPending: ({})
+  function setDdc(conn, pct) {
+    const d = ddc[conn];
+    if (!d) return;
+    pct = Math.max(0, Math.min(100, pct));
+    const next = Object.assign({}, ddc);
+    next[conn] = Object.assign({}, d, { value: pct });
+    ddc = next;
+    ddcPending[conn] = pct;
+    if (!ddcSet.running) ddcSendNext();
+  }
+  function ddcSendNext() {
+    const conn = Object.keys(ddcPending)[0];
+    if (conn === undefined) return;
+    const pct = ddcPending[conn];
+    delete ddcPending[conn];
+    const d = ddc[conn];
+    if (!d) return ddcSendNext();
+    ddcSet.command = ["ddcutil", "--bus", d.bus, "--noverify", "setvcp", "10", String(Math.round(pct * d.max / 100))];
+    ddcSet.running = true;
+  }
+  Process {
+    id: ddcSet
+    onExited: Qt.callLater(root.ddcSendNext)
   }
 
   // Numbered workspaces in numeric order, then named ones by name.
@@ -538,21 +599,34 @@ ShellRoot {
           anchors { right: parent.right; top: parent.top; bottom: parent.bottom }
           spacing: 0
 
+          // Each bar controls its own screen: the monitor over DDC/CI when it
+          // answers, otherwise the backlight.
           Chip {
             id: backlightChip
-            visible: root.hasBacklight
-            text: `lgt:${root.backlight}`
+            readonly property string conn: bar.modelData.name
+            readonly property bool isDdc: root.ddc[conn] !== undefined
+            readonly property int level: isDdc ? root.ddc[conn].value : root.backlight
+            function set(pct) {
+              if (isDdc) root.setDdc(conn, pct);
+              else root.setBacklight(pct);
+            }
+            visible: isDdc || root.hasBacklight
+            text: `lgt:${level}`
             onClicked: backlightPopup.toggle()
-            onScrolled: delta => root.stepBacklight(delta > 0 ? 1 : -1)
+            onScrolled: delta => {
+              if (isDdc) set(level + (delta > 0 ? 1 : -1));
+              else root.stepBacklight(delta > 0 ? 1 : -1);
+            }
 
             BarPopup {
               id: backlightPopup
               anchorItem: backlightChip
+              onVisibleChanged: if (visible && backlightChip.isDdc) root.refreshDdc()
 
-              BarText { text: `brightness ${root.backlight}%` }
+              BarText { text: `brightness ${backlightChip.level}%` }
               BarSlider {
-                value: root.backlight / 100
-                onMoved: v => root.setBacklight(Math.round(v * 100))
+                value: backlightChip.level / 100
+                onMoved: v => backlightChip.set(Math.round(v * 100))
               }
             }
           }

@@ -68,12 +68,12 @@ Scope {
   // grimblast names saved files by date; it notifies with the path.
   readonly property string screenshotDir: "$HOME/pictures/screenshots"
   function saveShot(target) {
-    return `mkdir -p "${screenshotDir}" && XDG_SCREENSHOTS_DIR="${screenshotDir}" grimblast --notify save ${target}`;
+    return `mkdir -p "${screenshotDir}" && XDG_SCREENSHOTS_DIR="${screenshotDir}" grimblast --notify ${target === "area" ? "--freeze " : ""}save ${target}`;
   }
 
   readonly property var subjects: [
     subject("Screenshot", "org.gnome.Snapshot", [
-      run("Copy area", "grimblast copy area"),
+      run("Copy area", "grimblast --freeze copy area"),
       run("Copy window", "grimblast copy active"),
       run("Copy monitor", "grimblast copy output"),
       run("Save area", saveShot("area")),
